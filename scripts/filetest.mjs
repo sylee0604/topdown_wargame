@@ -1,0 +1,11 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
+const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type()==='error' && errs.push(m.text()));
+await p.goto('file:///home/claude/trench-war/dist/index.html');
+await p.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 5, null, { timeout: 20000 });
+await p.keyboard.press('Enter'); await p.waitForTimeout(500);
+await p.keyboard.down('KeyD'); await p.waitForTimeout(700); await p.keyboard.up('KeyD');
+const d = await p.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
+console.log('file:// state', d.state, 'x', d.player.position.x.toFixed(2), 'errors', JSON.stringify(errs));
+await b.close();

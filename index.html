@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#14150f" />
+    <link rel="icon" href="data:," />
+    <title>LAST FRONTLINE</title>
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game-canvas" aria-label="게임 화면"></canvas>
+      <div id="vignette"></div>
+
+      <section id="hud" class="hidden" aria-live="polite">
+        <div id="hud-top-left" class="panel">
+          <div class="label">체력</div>
+          <div class="bar"><div id="hp-fill"></div></div>
+          <div id="hp-text" class="mono">100</div>
+        </div>
+        <div id="hud-objective" class="panel">
+          <span class="label">목표</span>
+          <span id="objective-text">동쪽 집결지까지</span>
+          <strong id="objective-dist" class="mono">0m</strong>
+          <span class="arrow">➜</span>
+        </div>
+        <div id="hud-top-right" class="panel">
+          <div><span class="label">처치</span> <strong id="kills" class="mono">0</strong></div>
+          <div><span class="label">시간</span> <strong id="time" class="mono">00:00</strong></div>
+        </div>
+        <div id="hud-weapon" class="panel">
+          <div id="weapon-slot" class="label">1 · 주무기</div>
+          <div id="weapon-name">M1 개런드</div>
+          <div id="weapon-caliber" class="sub">.30-06</div>
+          <div id="clip-pips"></div>
+          <div class="ammo-row">
+            <strong id="clip" class="mono">8</strong><span class="sub">/</span><span id="ammo" class="mono">64</span>
+            <span id="reload-tag" class="tag hidden">재장전</span>
+          </div>
+          <div id="reload-bar" class="hidden"><div id="reload-fill"></div></div>
+          <div class="nade-row"><span class="label">수류탄</span> <span id="nades" class="mono">●●●</span></div>
+        </div>
+        <div id="hud-squad" class="panel">
+          <div class="label">분대</div>
+          <div id="squad-list"></div>
+          <div class="sub">Q 지점 이동 · F 집결</div>
+        </div>
+        <div id="prompt" class="hidden"></div>
+        <div id="feed"></div>
+        <div id="stance" class="tag hidden">앉음</div>
+      </section>
+
+      <div id="crosshair" class="hidden"><i></i><i></i><i></i><i></i><b></b></div>
+
+      <section id="menu" class="screen">
+        <div class="menu-inner">
+          <header class="title-block">
+            <div class="eyebrow">미 육군 제29보병사단 · 1944</div>
+            <h1>LAST FRONTLINE</h1>
+            <div class="eyebrow">탑다운 보병 전술 슈터</div>
+          </header>
+          <div class="menu-grid">
+            <div class="mission-list">
+              <div class="label">캠페인 — 서부전선</div>
+              <div id="mission-cards"></div>
+            </div>
+            <article class="briefing">
+              <div class="stamp">작전 명령서</div>
+              <h2 id="brief-title">보카주 울타리</h2>
+              <div id="brief-meta" class="sub"></div>
+              <dl>
+                <dt>난이도</dt><dd id="brief-diff"></dd>
+                <dt>지급 화기</dt><dd id="brief-weapon"></dd>
+                <dt>분대원</dt><dd id="brief-allies"></dd>
+              </dl>
+              <p id="brief-text"></p>
+              <button id="start-btn" type="button">출격 <span class="sub">Enter</span></button>
+            </article>
+          </div>
+          <footer class="controls">
+            <span><kbd>WASD</kbd> 이동</span>
+            <span><kbd>마우스</kbd> 조준 · <kbd>좌클릭</kbd> 사격</span>
+            <span><kbd>R</kbd> 재장전</span>
+            <span><kbd>1</kbd>/<kbd>2</kbd> 무기 교체</span>
+            <span><kbd>우클릭</kbd>/<kbd>Space</kbd> 수류탄</span>
+            <span><kbd>C</kbd>/<kbd>Ctrl</kbd> 앉기</span>
+            <span><kbd>Shift</kbd> 달리기</span>
+            <span><kbd>G</kbd> 무기 줍기</span>
+            <span><kbd>Q</kbd> 분대 지점 이동 · <kbd>F</kbd> 집결</span>
+            <span><kbd>Esc</kbd> 일시정지 · <kbd>M</kbd> 소리</span>
+          </footer>
+        </div>
+      </section>
+
+      <section id="result" class="screen hidden">
+        <div class="result-card">
+          <div id="result-stamp" class="stamp big">전사</div>
+          <h2 id="result-title">작전 실패</h2>
+          <p id="result-sub" class="sub"></p>
+          <dl id="result-stats"></dl>
+          <div class="result-buttons">
+            <button id="retry-btn" type="button">다시 하기 <span class="sub">R</span></button>
+            <button id="next-btn" type="button" class="hidden">다음 임무 <span class="sub">Enter</span></button>
+            <button id="menu-btn" type="button" class="ghost">작전 선택 <span class="sub">Esc</span></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="pause" class="screen hidden">
+        <div class="result-card">
+          <h2>일시정지</h2>
+          <div class="result-buttons">
+            <button id="resume-btn" type="button">계속 <span class="sub">Esc</span></button>
+            <button id="pause-retry-btn" type="button" class="ghost">재시작 <span class="sub">R</span></button>
+            <button id="pause-menu-btn" type="button" class="ghost">작전 선택</button>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
