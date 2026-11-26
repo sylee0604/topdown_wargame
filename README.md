@@ -3,7 +3,8 @@
 Endless War 1~4편 스타일의 탑다운 보병 전술 슈터 (Three.js + TypeScript + Vite).
 
 ## 바로 플레이
-`LAST_FRONTLINE.html`을 더블클릭하면 브라우저에서 실행됩니다 (서버 불필요).
+- 웹: https://sylee0604.github.io/topdown_wargame/ (main에 push하면 GitHub Actions가 자동으로 빌드·배포)
+- 로컬: `LAST_FRONTLINE.html`을 더블클릭 (서버 불필요)
 
 ## 조작
 | 키 | 동작 |
