@@ -298,7 +298,8 @@ export function buildLevel(mission: MissionDef): LevelData {
       // arc opening toward +x (enemy side), sandbags facing -x (player)
       sandbagLine(x + Math.cos(a1) * r, z + Math.sin(a1) * r, x + Math.cos(a2) * r, z + Math.sin(a2) * r);
     }
-    enemies.push({ x: x + 0.3, z, weapon: 'mg42', mg: true });
+    // gunner sits right behind the front sandbags so he can fire over them
+    enemies.push({ x: x - 0.55, z, weapon: 'mg42', mg: true });
   };
 
   // ---------- enterable buildings ----------
@@ -381,9 +382,10 @@ export function buildLevel(mission: MissionDef): LevelData {
     const win = (at: number): Opening => ({ at, width: 1.1, kind: 'window' });
     const door = (at: number, width = 1.5): Opening => ({ at, width, kind: 'door' });
     const doorZ = cz + rand(-d / 4, d / 4);
+    const westWinZ = doorZ > cz ? z0 + 1.1 : z1 - 1.1;
 
     // west side faces the player's approach; east side lets them continue forward
-    buildingSide(false, x0, z0, z1, style === 'barn' ? [door(cz, 2.4)] : [door(doorZ), win(doorZ > cz ? z0 + 1.1 : z1 - 1.1)], H, T, st);
+    buildingSide(false, x0, z0, z1, style === 'barn' ? [door(cz, 2.4)] : [door(doorZ), win(westWinZ)], H, T, st);
     buildingSide(false, x1, z0, z1, style === 'barn' ? [door(cz, 2.4)] : [door(cz + rand(-d / 4, d / 4)), win(doorZ > cz ? z1 - 1.1 : z0 + 1.1)], H, T, st);
     const sideWindows = (n: number) => Array.from({ length: n }, (_, i) => win(x0 + (w * (i + 1)) / (n + 1)));
     const nSide = style === 'barn' ? 1 : Math.max(1, Math.round(w / 3.4));
@@ -397,6 +399,8 @@ export function buildLevel(mission: MissionDef): LevelData {
 
     // interior: partition wall with a doorway for the bigger houses
     const spots: Array<[number, number]> = [];
+    // a defender at the west window (pressed against the sill, can fire out)
+    if (style !== 'barn') spots.push([x0 + T / 2 + 0.55, westWinZ]);
     if (style !== 'barn' && w >= 6.5) {
       const px = cx + rand(-0.6, 0.6);
       const dz = cz + rand(-d / 5, d / 5);
@@ -472,7 +476,7 @@ export function buildLevel(mission: MissionDef): LevelData {
 
   const placeEnemyNear = (x: number, z: number, weapon?: WeaponId) => {
     for (let tries = 0; tries < 12; tries += 1) {
-      const ex = x + rand(-0.6, 0.6);
+      const ex = x + rand(-0.3, 0.3);
       const ez = z + rand(-1.5, 1.5);
       if (free(ex, ez, 0.5)) {
         enemies.push({ x: ex, z: ez, weapon: weapon ?? (rng() < 0.7 ? 'kar98' : 'mp40'), mg: false });
@@ -547,7 +551,7 @@ export function buildLevel(mission: MissionDef): LevelData {
         }
         pieces.push([z, HALF_W - 0.5]);
         for (const [a, b] of pieces) if (b - a > 1) hedge(sx + 4, a, b);
-        for (let i = 0; i < enemyCount(3); i += 1) placeEnemyNear(sx + 5.6, rand(-11, 11));
+        for (let i = 0; i < enemyCount(3); i += 1) placeEnemyNear(sx + 5.2, rand(-11, 11));
         for (let i = 0; i < 3; i += 1) {
           const tx = sx + rand(-3, 10);
           const tz = rand(-11, 11);
@@ -585,7 +589,7 @@ export function buildLevel(mission: MissionDef): LevelData {
       // street barricade
       const bz = rand(-3, 3);
       sandbagLine(sx + 10, bz - 1.6, sx + 10, bz + 1.6);
-      for (let i = 0; i < enemyCount(2); i += 1) placeEnemyNear(sx + 11.2, rand(-6, 6));
+      for (let i = 0; i < enemyCount(2); i += 1) placeEnemyNear(sx + 10.8, rand(-1.6, 1.6) + bz);
     } else if (theme === 'forest' && (idx === 1 || idx === 4)) {
       // forester's lodge in a clearing
       const lz = rand(-5, 5);
@@ -610,7 +614,7 @@ export function buildLevel(mission: MissionDef): LevelData {
         const fx = sx + rand(4, 10);
         if (free(fx, fz, 2)) {
           sandbagLine(fx - 0.9, fz - 1, fx - 0.9, fz + 1);
-          placeEnemyNear(fx + 0.2, fz);
+          placeEnemyNear(fx - 0.15, fz);
         }
       }
       for (let i = 0; i < enemyCount(2); i += 1) placeEnemyNear(sx + rand(5, 12), rand(-11, 11));

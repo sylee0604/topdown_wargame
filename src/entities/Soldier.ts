@@ -104,7 +104,7 @@ function gunGeometry(def: WeaponDef) {
 }
 
 const RING_GEO = new THREE.RingGeometry(0.5, 0.6, 24);
-// half-arc in front of a soldier: "this soldier is shielded by cover right now"
+// half-arc in front of a soldier: "pressed against a barricade — can shoot over it"
 const COVER_GEO = new THREE.RingGeometry(0.66, 0.8, 16, 1, -Math.PI / 2.4, Math.PI / 1.2);
 const COVER_MAT = new THREE.MeshBasicMaterial({ color: '#cfe6ff', transparent: true, opacity: 0.7, depthWrite: false });
 
@@ -126,8 +126,8 @@ export class Soldier {
   alive = true;
   deadTime = 0;
   crouched = false;
-  /** >0 right after firing: popped up over cover and hittable */
-  exposed = 0;
+  /** AI: last think found a straight shot at its target */
+  clearShot = true;
   facing = 0;
   readonly vel = new THREE.Vector3();
   weapon: WeaponState;

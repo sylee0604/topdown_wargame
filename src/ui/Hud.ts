@@ -157,7 +157,7 @@ export class Hud {
 
   update(d: {
     hp: number; maxHp: number; weapon: WeaponState; slot: 1 | 2; nades: number; kills: number; time: number;
-    dist: number; squad: Array<{ alive: boolean; order: boolean }>; prompt: string | null; crouched: boolean; cover: 'none' | 'safe' | 'exposed'; damageFlash: number;
+    dist: number; squad: Array<{ alive: boolean; order: boolean }>; prompt: string | null; crouched: boolean; atBarricade: boolean; damageFlash: number;
   }): void {
     const hpPct = Math.max(0, d.hp / d.maxHp);
     const fill = $('#hp-fill');
@@ -185,10 +185,9 @@ export class Hud {
     prompt.classList.toggle('hidden', !d.prompt);
     if (d.prompt) this.set('#prompt', d.prompt, true);
     const stance = $('#stance');
-    stance.classList.toggle('hidden', !d.crouched);
-    this.set('#stance', d.cover === 'safe' ? '엄폐 중 · 안전' : d.cover === 'exposed' ? '사격 중 · 노출' : '앉음');
-    stance.classList.toggle('safe', d.cover === 'safe');
-    stance.classList.toggle('exposed', d.cover === 'exposed');
+    stance.classList.toggle('hidden', !d.crouched && !d.atBarricade);
+    this.set('#stance', d.atBarricade ? `방벽에 붙음 · 넘겨 쏘기 가능${d.crouched ? ' · 앉음' : ''}` : '앉음');
+    stance.classList.toggle('safe', d.atBarricade);
     this.style(this.vignette, 'opacity', Math.min(1, d.damageFlash + (hpPct < 0.3 ? 0.35 : 0)).toFixed(2));
     this.crosshair.classList.toggle('reloading', w.reloading);
   }
