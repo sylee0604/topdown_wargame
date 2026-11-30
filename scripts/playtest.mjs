@@ -46,7 +46,7 @@ while (Date.now() - t0 < 140000) {
   d = await diag();
   if (d.state !== 'play') break;
   const near = await hooks('nearestEnemy');
-  if (near && near.d < 16) {
+  if (near && near.d < 16 && !teleported) {
     const s = await hooks('worldToScreen', near.x, near.z);
     await page.keyboard.up('KeyD');
     await page.mouse.move(s.x, s.y);

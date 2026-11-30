@@ -82,8 +82,20 @@ export class ObstacleGrid {
   }
 }
 
+/** footprint + roof mesh of an enterable building; the roof fades when the player is near/inside */
+export interface Roof {
+  mesh: THREE.Mesh;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export type BuildingStyle = 'farmhouse' | 'barn' | 'townhouse' | 'lodge';
+
 export interface LevelData {
   grid: ObstacleGrid;
+  roofs: Roof[];
   group: THREE.Group;
   obstacles: Obstacle[];
   enemies: EnemySpawn[];
@@ -289,6 +301,173 @@ export function buildLevel(mission: MissionDef): LevelData {
     enemies.push({ x: x + 0.3, z, weapon: 'mg42', mg: true });
   };
 
+  // ---------- enterable buildings ----------
+  const roofs: Roof[] = [];
+  const STYLE: Record<BuildingStyle, { wall: string; top: string; roof: string; ridge: string; floor: string; trim: string }> = {
+    farmhouse: { wall: '#b9ad94', top: '#cfc4ab', roof: '#8a4a32', ridge: '#5e3122', floor: '#7a5b3c', trim: '#6d5a44' },
+    barn: { wall: '#7a5236', top: '#8e6444', roof: '#4b4741', ridge: '#2f2c28', floor: '#6d5a3c', trim: '#4f3925' },
+    townhouse: { wall: '#c8bba2', top: '#ddd2bb', roof: '#5b5f66', ridge: '#3b3e44', floor: '#6e5843', trim: '#7d6a52' },
+    lodge: { wall: '#6a4a33', top: '#7d5a40', roof: '#e9edf0', ridge: '#c7ced3', floor: '#5f4732', trim: '#4a3424' },
+  };
+
+  /** solid block with its own colour (walls, lintels, furniture) */
+  const block = (cx: number, cz: number, w: number, d: number, h: number, color: string, y0 = 0) => {
+    staticParts.push(part(new THREE.BoxGeometry(w, h, d), color, cx, y0 + h / 2, cz));
+  };
+
+  type Opening = { at: number; width: number; kind: 'door' | 'window' };
+
+  /**
+   * One side of a building. Runs along x (horizontal) or z, from `a` to `b`,
+   * with doors (open gaps) and windows (a sill you can shoot and see over,
+   * but not walk through — it counts as low cover).
+   */
+  const buildingSide = (
+    horizontal: boolean, fixed: number, a: number, b: number,
+    openings: Opening[], H: number, T: number, st: (typeof STYLE)[BuildingStyle],
+  ) => {
+    const sorted = [...openings].sort((p, q) => p.at - q.at);
+    let cursor = a;
+    const seg = (from: number, to: number) => {
+      const len = to - from;
+      if (len < 0.15) return;
+      const mid = (from + to) / 2;
+      if (horizontal) {
+        block(mid, fixed, len, T, H, st.wall);
+        block(mid, fixed, len + 0.04, T + 0.06, 0.1, st.top, H);
+        addObstacle(mid, fixed, len, T, 'wall');
+      } else {
+        block(fixed, mid, T, len, H, st.wall);
+        block(fixed, mid, T + 0.06, len + 0.04, 0.1, st.top, H);
+        addObstacle(fixed, mid, T, len, 'wall');
+      }
+    };
+    for (const o of sorted) {
+      const from = o.at - o.width / 2;
+      const to = o.at + o.width / 2;
+      seg(cursor, from);
+      const mid = o.at;
+      if (o.kind === 'window') {
+        // sill (low cover) + lintel above (visual only)
+        if (horizontal) {
+          block(mid, fixed, o.width, T, 0.9, st.wall);
+          block(mid, fixed, o.width, T + 0.08, 0.06, st.trim, 0.9);
+          block(mid, fixed, o.width, T, H - 2.05, st.wall, 2.05);
+          addObstacle(mid, fixed, o.width, T + 0.1, 'low');
+        } else {
+          block(fixed, mid, T, o.width, 0.9, st.wall);
+          block(fixed, mid, T + 0.08, o.width, 0.06, st.trim, 0.9);
+          block(fixed, mid, T, o.width, H - 2.05, st.wall, 2.05);
+          addObstacle(fixed, mid, T + 0.1, o.width, 'low');
+        }
+      } else if (horizontal) {
+        block(mid, fixed, o.width, T, H - 2.25, st.wall, 2.25);
+      } else {
+        block(fixed, mid, T, o.width, H - 2.25, st.wall, 2.25);
+      }
+      cursor = to;
+    }
+    seg(cursor, b);
+  };
+
+  const building = (cx: number, cz: number, w: number, d: number, style: BuildingStyle): Array<[number, number]> => {
+    const st = STYLE[style];
+    const H = style === 'barn' ? 3.0 : 2.6;
+    const T = style === 'lodge' ? 0.42 : 0.35;
+    const x0 = cx - w / 2;
+    const x1 = cx + w / 2;
+    const z0 = cz - d / 2;
+    const z1 = cz + d / 2;
+    const win = (at: number): Opening => ({ at, width: 1.1, kind: 'window' });
+    const door = (at: number, width = 1.5): Opening => ({ at, width, kind: 'door' });
+    const doorZ = cz + rand(-d / 4, d / 4);
+
+    // west side faces the player's approach; east side lets them continue forward
+    buildingSide(false, x0, z0, z1, style === 'barn' ? [door(cz, 2.4)] : [door(doorZ), win(doorZ > cz ? z0 + 1.1 : z1 - 1.1)], H, T, st);
+    buildingSide(false, x1, z0, z1, style === 'barn' ? [door(cz, 2.4)] : [door(cz + rand(-d / 4, d / 4)), win(doorZ > cz ? z1 - 1.1 : z0 + 1.1)], H, T, st);
+    const sideWindows = (n: number) => Array.from({ length: n }, (_, i) => win(x0 + (w * (i + 1)) / (n + 1)));
+    const nSide = style === 'barn' ? 1 : Math.max(1, Math.round(w / 3.4));
+    buildingSide(true, z0, x0, x1, sideWindows(nSide), H, T, st);
+    buildingSide(true, z1, x0, x1, sideWindows(nSide), H, T, st);
+    // corner posts so the joints look solid
+    for (const [px, pz] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) block(px, pz, T + 0.1, T + 0.1, H + 0.05, st.trim);
+
+    // floor
+    groundParts.push(part(new THREE.PlaneGeometry(w, d), st.floor, cx, 0.016, cz, 0, 1, 1, 1, -Math.PI / 2));
+
+    // interior: partition wall with a doorway for the bigger houses
+    const spots: Array<[number, number]> = [];
+    if (style !== 'barn' && w >= 6.5) {
+      const px = cx + rand(-0.6, 0.6);
+      const dz = cz + rand(-d / 5, d / 5);
+      buildingSide(false, px, z0 + T / 2, z1 - T / 2, [door(dz, 1.3)], H, 0.25, st);
+      spots.push([(x0 + px) / 2, cz + (dz > cz ? -d / 4 : d / 4)], [(px + x1) / 2, cz + (dz > cz ? -d / 4 : d / 4)]);
+    } else {
+      spots.push([cx - w / 5, cz + d / 5], [cx + w / 5, cz - d / 5]);
+    }
+    // furniture = low cover inside
+    const furniture = style === 'barn' ? 3 : 2;
+    for (let i = 0; i < furniture; i += 1) {
+      const fx = cx + rand(-w / 2 + 1.2, w / 2 - 1.2);
+      const fz = cz + rand(-d / 2 + 1.1, d / 2 - 1.1);
+      if (!free(fx, fz, 0.9)) continue;
+      if (style === 'barn') {
+        // hay bales
+        block(fx, fz, 1.2, 0.8, 0.8, '#c9a85a');
+        addObstacle(fx, fz, 1.2, 0.8, 'low');
+      } else if (i === 0) {
+        block(fx, fz, 1.3, 0.75, 0.72, st.trim);
+        addObstacle(fx, fz, 1.3, 0.75, 'low');
+      } else {
+        block(fx, fz, 0.7, 0.7, 0.7, '#7b6a4c');
+        addObstacle(fx, fz, 0.7, 0.7, 'low');
+      }
+    }
+
+    // gable roof: two slopes + ridge, one mesh per building so it can fade
+    const ridgeAlongX = w >= d;
+    const span = ridgeAlongX ? d + 0.6 : w + 0.6;
+    const len = ridgeAlongX ? w + 0.6 : d + 0.6;
+    const pitch = 0.5;
+    const slopeW = span / 2 / Math.cos(pitch);
+    const rise = Math.tan(pitch) * (span / 2);
+    const roofParts: THREE.BufferGeometry[] = [];
+    // the two slopes get different tones so the pitch reads from a top-down camera
+    const shade = new THREE.Color(st.roof).multiplyScalar(0.72);
+    for (const sgn of [-1, 1]) {
+      const off = (sgn * span) / 4;
+      const tone = sgn < 0 ? st.roof : shade;
+      if (ridgeAlongX) {
+        roofParts.push(part(new THREE.BoxGeometry(len, 0.12, slopeW), tone, cx, H + rise / 2, cz + off, 0, 1, 1, 1, sgn * pitch));
+      } else {
+        const g = new THREE.BoxGeometry(slopeW, 0.12, len);
+        g.rotateZ(-sgn * pitch);
+        roofParts.push(part(g, tone, cx + off, H + rise / 2, cz));
+      }
+    }
+    roofParts.push(part(new THREE.BoxGeometry(ridgeAlongX ? len : 0.22, 0.14, ridgeAlongX ? 0.22 : len), st.ridge, cx, H + rise + 0.02, cz));
+    const roof = new THREE.Mesh(
+      merged(roofParts),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, transparent: true, opacity: 1 }),
+    );
+    roof.receiveShadow = true;
+    roof.renderOrder = 2;
+    group.add(roof);
+    roofs.push({ mesh: roof, minX: x0, maxX: x1, minZ: z0, maxZ: z1 });
+    return spots;
+  };
+
+  const placeEnemyAt = (x: number, z: number, weapon?: WeaponId) => {
+    for (let tries = 0; tries < 8; tries += 1) {
+      const ex = x + rand(-0.4, 0.4);
+      const ez = z + rand(-0.4, 0.4);
+      if (free(ex, ez, 0.45)) {
+        enemies.push({ x: ex, z: ez, weapon: weapon ?? (rng() < 0.55 ? 'kar98' : 'mp40'), mg: false });
+        return;
+      }
+    }
+  };
+
   const enemyCount = (base: number) => Math.max(1, Math.round(base * mission.enemyDensity + rand(-0.4, 0.6)));
 
   const placeEnemyNear = (x: number, z: number, weapon?: WeaponId) => {
@@ -348,7 +527,15 @@ export function buildLevel(mission: MissionDef): LevelData {
       return;
     }
 
-    if (theme === 'bocage') {
+    if (theme === 'bocage' && (idx === 1 || idx === 4)) {
+      // Norman farm: stone farmhouse + barn in a hedged yard
+      const fz = rng() < 0.5 ? -5.5 : 5.5;
+      const spotsA = building(sx + 5, fz, 8, 5.6, 'farmhouse');
+      const spotsB = building(sx + 6, -fz * 1.1 + (fz > 0 ? 1 : -1) * 0, 6.5, 4.6, 'barn');
+      for (const [ex, ez] of [...spotsA, spotsB[0]]) placeEnemyAt(ex, ez);
+      hedge(sx - 1, fz > 0 ? 0.8 : -HALF_W + 0.5, fz > 0 ? HALF_W - 0.5 : -0.8);
+      for (let i = 0; i < enemyCount(1); i += 1) placeEnemyNear(sx + 11, rand(-3, 3));
+    } else if (theme === 'bocage') {
       if (rng() < 0.6) {
         // hedge line with gaps
         const gaps = [rand(-10, -3), rand(3, 10)];
@@ -382,14 +569,16 @@ export function buildLevel(mission: MissionDef): LevelData {
         if (rng() < 0.6) wire(sx + 1, rand(-10, -2), rand(2, 10));
       }
     } else if (theme === 'village') {
-      const houses = rng() < 0.5 ? 2 : 3;
-      for (let i = 0; i < houses; i += 1) {
-        const hz = -9 + (18 * (i + 0.5)) / houses + rand(-1, 1);
-        const hx = sx + rand(2, 8);
-        const w = rand(4.5, 6.5);
-        const d = rand(3.8, 5);
-        if (Math.abs(hz) > 2.2 || houses === 2) {
-          ruinedHouse(hx, hz, w, d);
+      // a street of houses: intact (enterable, roofed) and bombed-out ones on both sides
+      const intactSide = rng() < 0.5 ? -1 : 1;
+      for (const side of [-1, 1]) {
+        const hz = side * rand(6.2, 7.2);
+        const hx = sx + rand(3, 6);
+        if (side === intactSide || rng() < 0.35) {
+          const spots = building(hx, hz, rand(7, 8.4), rand(5, 5.6), 'townhouse');
+          spots.forEach(([ex, ez], i) => (i === 0 || rng() < 0.7) && placeEnemyAt(ex, ez));
+        } else {
+          ruinedHouse(hx, hz, rand(5, 6.5), rand(4, 5));
           placeEnemyNear(hx + rand(-1, 1), hz);
         }
       }
@@ -397,6 +586,17 @@ export function buildLevel(mission: MissionDef): LevelData {
       const bz = rand(-3, 3);
       sandbagLine(sx + 10, bz - 1.6, sx + 10, bz + 1.6);
       for (let i = 0; i < enemyCount(2); i += 1) placeEnemyNear(sx + 11.2, rand(-6, 6));
+    } else if (theme === 'forest' && (idx === 1 || idx === 4)) {
+      // forester's lodge in a clearing
+      const lz = rand(-5, 5);
+      const spots = building(sx + 5, lz, 7.4, 5.2, 'lodge');
+      for (const [ex, ez] of spots) placeEnemyAt(ex, ez);
+      for (let i = 0; i < 4; i += 1) {
+        const tx = sx + rand(-2, 12);
+        const tz = rand(-12, 12);
+        if (free(tx, tz, 2.4)) tree(tx, tz);
+      }
+      for (let i = 0; i < enemyCount(1); i += 1) placeEnemyNear(sx + rand(9, 12), rand(-10, 10));
     } else {
       // forest
       for (let i = 0; i < 6; i += 1) {
@@ -549,6 +749,7 @@ export function buildLevel(mission: MissionDef): LevelData {
 
   return {
     group,
+    roofs,
     grid: new ObstacleGrid(obstacles),
     obstacles,
     enemies,

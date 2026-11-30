@@ -104,6 +104,9 @@ function gunGeometry(def: WeaponDef) {
 }
 
 const RING_GEO = new THREE.RingGeometry(0.5, 0.6, 24);
+// half-arc in front of a soldier: "this soldier is shielded by cover right now"
+const COVER_GEO = new THREE.RingGeometry(0.66, 0.8, 16, 1, -Math.PI / 2.4, Math.PI / 1.2);
+const COVER_MAT = new THREE.MeshBasicMaterial({ color: '#cfe6ff', transparent: true, opacity: 0.7, depthWrite: false });
 
 export class Soldier {
   readonly group = new THREE.Group();
@@ -114,6 +117,7 @@ export class Soldier {
   readonly muzzle = new THREE.Object3D();
   private readonly cloth: THREE.MeshStandardMaterial;
   private readonly ring: THREE.Mesh;
+  private readonly coverMark: THREE.Mesh;
   private walkPhase = 0;
   private hitFlash = 0;
 
@@ -122,6 +126,8 @@ export class Soldier {
   alive = true;
   deadTime = 0;
   crouched = false;
+  /** >0 right after firing: popped up over cover and hittable */
+  exposed = 0;
   facing = 0;
   readonly vel = new THREE.Vector3();
   weapon: WeaponState;
@@ -178,6 +184,12 @@ export class Soldier {
     this.ring.position.y = 0.03;
     this.ring.visible = team !== 'enemy';
     this.group.add(this.ring);
+
+    this.coverMark = new THREE.Mesh(COVER_GEO, COVER_MAT);
+    this.coverMark.rotation.x = -Math.PI / 2;
+    this.coverMark.position.y = 0.05;
+    this.coverMark.visible = false;
+    this.group.add(this.coverMark);
   }
 
   buildGun(): void {
@@ -199,6 +211,10 @@ export class Soldier {
     const on = alert && this.alive;
     this.ring.visible = on;
     (this.ring.material as THREE.MeshBasicMaterial).opacity = on ? 0.45 : 0;
+  }
+
+  setCovered(covered: boolean): void {
+    this.coverMark.visible = covered;
   }
 
   hit(dmg: number): void {

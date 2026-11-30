@@ -46,7 +46,10 @@ interface Drop {
   weapon: WeaponState;
 }
 
-const OWN_COVER = 2.2;
+/** how close (m) a crouched soldier must be to low cover to be shielded by it */
+const COVER_RANGE = 1.6;
+/** seconds a soldier stays exposed after firing over cover */
+const EXPOSE_TIME = 0.5;
 const BULLET_SPEED = 58;
 const PLAYER_SPEED = 4.3;
 const GRAVITY = 20;
@@ -411,6 +414,8 @@ export class Game {
     this.updateBullets(dt);
     this.updateGrenades(dt);
     for (const s of this.allSoldiers()) {
+      s.exposed = Math.max(0, s.exposed - dt);
+      s.setCovered(s.alive && this.isProtected(s));
       const moving = Math.hypot(s.vel.x, s.vel.z);
       s.updateVisual(dt, moving);
     }
@@ -426,7 +431,10 @@ export class Game {
       this.fx.smoke(this.level.extraction.x + 1.5, this.level.extraction.z + 1.5, '#7fbf6a');
     }
     this.damageFlash = Math.max(0, this.damageFlash - dt * 1.8);
-    if (live) this.updateCanopies();
+    if (live) {
+      this.updateCanopies();
+      this.updateRoofs();
+    }
   }
 
   /** flat cached list (rebuilt on level load) — avoids generator allocations in hot loops */
@@ -617,6 +625,7 @@ export class Game {
   // ------------------------------------------------------------------ combat
   private fire(s: Soldier, w: WeaponState, angle: number, spreadMul: number, extraError: number): void {
     w.cooldown = w.def.fireInterval;
+    s.exposed = EXPOSE_TIME;
     w.clip -= 1;
     const spread = (w.def.spread + w.kick) * spreadMul + extraError;
     w.kick = Math.min(w.def.maxKick, w.kick + w.def.kick);
@@ -686,7 +695,6 @@ export class Game {
         }
         const hx = b.x + b.dx * step * bestT;
         const hz = b.z + b.dz * step * bestT;
-        const travelledAtHit = b.travelled + step * bestT;
         if (bestSoldier) {
           this.onBulletHit(b, bestSoldier, hx, hz);
           b.x = hx;
@@ -694,14 +702,9 @@ export class Game {
           b.alive = false;
         } else {
           const o = obs[bestObs];
-          let blocked = true;
-          if (o.kind === 'low') {
-            if (travelledAtHit < OWN_COVER) blocked = false;
-            else {
-              const chance = this.crouchedNear(hx, hz, b.team) ? 0.95 : 0.72;
-              blocked = this.rng() < chance;
-            }
-          }
+          // walls always stop bullets; low cover (sandbags, hedges, window sills,
+          // furniture) stops them only when it shields a target hiding right behind it
+          const blocked = o.kind !== 'low' || this.coverShields(o, hx, hz, b);
           if (blocked) {
             b.x = hx;
             b.z = hz;
@@ -731,13 +734,34 @@ export class Game {
     this.bullets = this.bullets.filter((b) => b.alive);
   }
 
-  private crouchedNear(x: number, z: number, shooterTeam: Team): boolean {
+  /**
+   * Cover rule (deterministic, same for everyone):
+   * a low obstacle blocks a bullet iff a soldier of the targeted side is
+   * crouched within 1.6 m behind it and has not fired in the last 0.5 s.
+   * Firing pops you up over the cover, so you can be hit while shooting.
+   */
+  private coverShields(o: Obstacle, hx: number, hz: number, b: Bullet): boolean {
     for (const s of this.allSoldiers()) {
-      if (!s.alive || !s.crouched) continue;
-      if (shooterTeam === 'enemy' ? s.team === 'enemy' : s.team !== 'enemy') continue;
-      if (Math.hypot(s.pos.x - x, s.pos.z - z) < 1.9) return true;
+      if (!s.alive || !this.isHostileTo(b.team, s)) continue;
+      if (!this.isProtected(s)) continue;
+      const dx = s.pos.x - hx;
+      const dz = s.pos.z - hz;
+      if (dx * b.dx + dz * b.dz <= 0) continue; // must be on the far side
+      if (dx * dx + dz * dz > 2.6 * 2.6) continue;
+      const cx = Math.max(o.minX, Math.min(s.pos.x, o.maxX));
+      const cz = Math.max(o.minZ, Math.min(s.pos.z, o.maxZ));
+      if ((s.pos.x - cx) ** 2 + (s.pos.z - cz) ** 2 < COVER_RANGE * COVER_RANGE) return true;
     }
     return false;
+  }
+
+  private isHostileTo(team: Team, s: Soldier): boolean {
+    return team === 'enemy' ? s.team !== 'enemy' : s.team === 'enemy';
+  }
+
+  /** crouched next to low cover and not currently exposed by firing */
+  private isProtected(s: Soldier): boolean {
+    return s.crouched && s.exposed <= 0 && this.nearLowCover(s.pos.x, s.pos.z, COVER_RANGE);
   }
 
   private onBulletHit(b: Bullet, s: Soldier, hx: number, hz: number): void {
@@ -911,7 +935,7 @@ export class Game {
       if (d > R) continue;
       if (!this.lineOfSight(p.x, p.z, s.pos.x, s.pos.z)) continue;
       let dmg = 150 * (1 - d / R) + 15;
-      if (s.crouched && this.lowCoverBetween(p.x, p.z, s.pos.x, s.pos.z)) dmg *= 0.35;
+      if (this.isProtected(s) && this.lowCoverBetween(p.x, p.z, s.pos.x, s.pos.z)) dmg *= 0.35;
       if (s.team !== 'enemy' && g.team !== 'enemy') dmg *= 0.5; // own grenades still hurt
       if (s === this.player) dmg *= g.team === 'enemy' ? 0.7 : 0.5;
       if (s === this.player && this.godMode) dmg = 0;
@@ -1303,6 +1327,24 @@ export class Game {
     if (changed) c.alpha.needsUpdate = true;
   }
 
+  /** roofs hide interiors from afar; they fade when the player is near, inside, or aiming in */
+  private updateRoofs(): void {
+    const p = this.player.pos;
+    for (const r of this.level!.roofs) {
+      const inside = p.x > r.minX - 0.5 && p.x < r.maxX + 0.5 && p.z > r.minZ - 0.5 && p.z < r.maxZ + 0.5;
+      const aimIn = this.aim.x > r.minX && this.aim.x < r.maxX && this.aim.z > r.minZ && this.aim.z < r.maxZ;
+      const dx = Math.max(r.minX - p.x, 0, p.x - r.maxX);
+      const dz = Math.max(r.minZ - p.z, 0, p.z - r.maxZ);
+      const near = dx * dx + dz * dz < 7 * 7;
+      const target = inside ? 0.0 : aimIn || near ? 0.35 : 1;
+      const m = r.mesh.material as THREE.MeshStandardMaterial;
+      m.opacity += (target - m.opacity) * 0.18;
+      if (Math.abs(target - m.opacity) < 0.01) m.opacity = target;
+      m.depthWrite = m.opacity > 0.97;
+      r.mesh.visible = m.opacity > 0.02;
+    }
+  }
+
   private updateHud(dt: number): void {
     const lv = this.level!;
     const w = this.currentWeapon();
@@ -1318,6 +1360,7 @@ export class Game {
       squad: this.allies.map((a) => ({ alive: a.alive, order: a.hasOrder })),
       prompt: this.promptText,
       crouched: this.player.crouched,
+      cover: !this.player.crouched ? 'none' : this.isProtected(this.player) ? 'safe' : this.nearLowCover(this.player.pos.x, this.player.pos.z, COVER_RANGE) ? 'exposed' : 'none',
       damageFlash: this.damageFlash,
     });
     // crosshair radius = projected spread at aim distance
@@ -1420,6 +1463,32 @@ export class Game {
         const v = new THREE.Vector3(x, 1, z).project(this.camera);
         const r = this.canvas.getBoundingClientRect();
         return { x: r.left + (v.x + 1) * 0.5 * r.width, y: r.top + (1 - v.y) * 0.5 * r.height };
+      },
+      roofs: () => this.level!.roofs.map((r) => ({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, opacity: (r.mesh.material as THREE.MeshStandardMaterial).opacity })),
+      /** fires `shots` perfectly accurate bullets from x=3 at an enemy crouched/standing behind the start sandbags */
+      coverProbe: (crouched: boolean, exposed: boolean, shots: number) => {
+        const e = this.enemies[0];
+        e.alive = true;
+        e.hp = 1e6;
+        e.pos.set(7.9, 0, -2.5);
+        e.crouched = crouched;
+        e.exposed = exposed ? 99 : 0;
+        e.weapon.clip = 0;
+        e.weapon.reloadTimer = 1e6;
+        this.player.pos.set(3, 0, -2.5);
+        this.player.facing = 0;
+        this.player.crouched = false;
+        let hits = 0;
+        for (let i = 0; i < shots; i += 1) {
+          const before = e.hp;
+          const w = this.player.weapon;
+          w.clip = w.def.clip;
+          this.fire(this.player, w, 0, 0, 0);
+          w.kick = 0;
+          for (let k = 0; k < 40 && this.bullets.length; k += 1) this.updateBullets(1 / 60);
+          if (e.hp < before) hits += 1;
+        }
+        return { hits, shots, protectedFlag: this.isProtected(e) };
       },
       nearestEnemy: () => {
         let best: { x: number; z: number; d: number } | null = null;

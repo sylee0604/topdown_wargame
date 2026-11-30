@@ -179,3 +179,5 @@ button.ghost.on { border-color: var(--khaki); color: var(--khaki); }
 }
 #fps.warn { color: var(--amber); }
 #fps.bad { color: #ff7a6a; }
+#stance.safe { border-color: var(--green); color: var(--green); }
+#stance.exposed { border-color: #ff7a6a; color: #ff7a6a; }
