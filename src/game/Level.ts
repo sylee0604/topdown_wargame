@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { MissionDef, Theme, WeaponId } from './data';
 import { createSeededRandom } from '../utils/random';
+import { merged, part } from '../utils/geometry';
 
 export type ObstacleKind = 'wall' | 'low' | 'wire';
 
@@ -25,7 +26,64 @@ export interface PickupSpawn {
   type: 'medkit' | 'ammo' | 'grenade';
 }
 
+/** all tree crowns in one instanced draw; per-instance alpha lets crowns near the player fade */
+export interface Canopies {
+  mesh: THREE.InstancedMesh;
+  centers: Float32Array;
+  alpha: THREE.InstancedBufferAttribute;
+}
+
+/**
+ * Uniform grid over obstacles so bullets, line-of-sight and movement only test
+ * the few boxes near them instead of every obstacle in the map.
+ */
+export class ObstacleGrid {
+  private readonly cells = new Map<number, number[]>();
+  private readonly stamp: Uint32Array;
+  private tick = 1;
+  private readonly out: number[] = [];
+
+  constructor(readonly obstacles: Obstacle[], private readonly size = 4) {
+    this.stamp = new Uint32Array(obstacles.length);
+    obstacles.forEach((o, i) => {
+      for (let cx = Math.floor(o.minX / size); cx <= Math.floor(o.maxX / size); cx += 1) {
+        for (let cz = Math.floor(o.minZ / size); cz <= Math.floor(o.maxZ / size); cz += 1) {
+          const k = this.key(cx, cz);
+          let list = this.cells.get(k);
+          if (!list) this.cells.set(k, (list = []));
+          list.push(i);
+        }
+      }
+    });
+  }
+
+  private key(cx: number, cz: number): number {
+    return (cx + 512) * 4096 + (cz + 512);
+  }
+
+  /** indices of obstacles whose cells overlap the box; the returned array is reused */
+  query(minX: number, minZ: number, maxX: number, maxZ: number): number[] {
+    const out = this.out;
+    out.length = 0;
+    this.tick += 1;
+    const s = this.size;
+    for (let cx = Math.floor(minX / s); cx <= Math.floor(maxX / s); cx += 1) {
+      for (let cz = Math.floor(minZ / s); cz <= Math.floor(maxZ / s); cz += 1) {
+        const list = this.cells.get(this.key(cx, cz));
+        if (!list) continue;
+        for (const i of list) {
+          if (this.stamp[i] === this.tick) continue;
+          this.stamp[i] = this.tick;
+          out.push(i);
+        }
+      }
+    }
+    return out;
+  }
+}
+
 export interface LevelData {
+  grid: ObstacleGrid;
   group: THREE.Group;
   obstacles: Obstacle[];
   enemies: EnemySpawn[];
@@ -34,7 +92,7 @@ export interface LevelData {
   extraction: THREE.Vector3;
   halfWidth: number;
   length: number;
-  canopies: THREE.Mesh[];
+  canopies: Canopies | null;
   fogColor: THREE.Color;
 }
 
@@ -74,7 +132,10 @@ export function buildLevel(mission: MissionDef): LevelData {
   const obstacles: Obstacle[] = [];
   const enemies: EnemySpawn[] = [];
   const pickups: PickupSpawn[] = [];
-  const canopies: THREE.Mesh[] = [];
+  const staticParts: THREE.BufferGeometry[] = [];
+  const groundParts: THREE.BufferGeometry[] = [];
+  const wireParts: THREE.BufferGeometry[] = [];
+  const canopyList: Array<[number, number, number, number]> = [];
   const L = mission.length;
   const rand = (a: number, b: number) => a + (b - a) * rng();
   const pick = <T,>(list: T[]) => list[Math.floor(rng() * list.length)];
@@ -89,8 +150,6 @@ export function buildLevel(mission: MissionDef): LevelData {
   const bushMat = new THREE.MeshStandardMaterial({ color: pal.bush, roughness: 1, flatShading: true });
   const bushMatrices: THREE.Matrix4[] = [];
 
-  const wallMat = new THREE.MeshStandardMaterial({ color: pal.wall, roughness: 0.92 });
-  const wallTopMat = new THREE.MeshStandardMaterial({ color: pal.wallTop, roughness: 0.9 });
   const rubbleMat = new THREE.MeshStandardMaterial({ color: pal.wall, roughness: 1, flatShading: true });
   const rubbleGeo = new THREE.DodecahedronGeometry(0.35, 0);
   const rubbleMatrices: THREE.Matrix4[] = [];
@@ -156,29 +215,16 @@ export function buildLevel(mission: MissionDef): LevelData {
   };
 
   const wall = (cx: number, cz: number, w: number, d: number, h = 2.2) => {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
-    body.position.set(cx, h / 2, cz);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    group.add(body);
-    const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.12, d + 0.08), wallTopMat);
-    top.position.set(cx, h + 0.06, cz);
-    group.add(top);
+    staticParts.push(part(new THREE.BoxGeometry(w, h, d), pal.wall, cx, h / 2, cz));
+    staticParts.push(part(new THREE.BoxGeometry(w + 0.08, 0.12, d + 0.08), pal.wallTop, cx, h + 0.06, cz));
     addObstacle(cx, cz, w, d, 'wall');
   };
 
   const tree = (x: number, z: number) => {
     const s = rand(0.85, 1.3);
     pushMatrix(trunkMatrices, x, 0, z, rand(0, 6), s);
-    const canopy = new THREE.Mesh(
-      new THREE.IcosahedronGeometry((mission.theme === 'forest' ? rand(1.2, 1.6) : rand(1.5, 2.1)) * s, 1),
-      new THREE.MeshStandardMaterial({ color: pal.canopy, roughness: 1, flatShading: true, transparent: true, opacity: 0.95 }),
-    );
-    canopy.position.set(x, 3.6 * s, z);
-    canopy.scale.y = 0.75;
-    canopy.castShadow = true;
-    group.add(canopy);
-    canopies.push(canopy);
+    const r = (mission.theme === 'forest' ? rand(1.2, 1.6) : rand(1.5, 2.1)) * s;
+    canopyList.push([x, 3.6 * s, z, r]);
     addObstacle(x, z, 0.7 * s, 0.7 * s, 'wall');
   };
 
@@ -195,8 +241,7 @@ export function buildLevel(mission: MissionDef): LevelData {
       pts.push(new THREE.Vector3(x + Math.cos(a) * 0.3, 0.45 + Math.sin(a) * 0.3, z));
     }
     const curve = new THREE.CatmullRomCurve3(pts);
-    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 3, 0.025, 4), wireMat);
-    group.add(tube);
+    wireParts.push(part(new THREE.TubeGeometry(curve, pts.length * 3, 0.025, 4), '#3b3630'));
     addObstacle(x, (z1 + z2) / 2, 1.0, Math.abs(z2 - z1), 'wire');
   };
 
@@ -226,14 +271,7 @@ export function buildLevel(mission: MissionDef): LevelData {
     side(cx - w / 2, cz + d / 2, cx + w / 2, cz + d / 2);
     side(cx - w / 2, cz - d / 2, cx - w / 2, cz + d / 2);
     side(cx + w / 2, cz - d / 2, cx + w / 2, cz + d / 2);
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(w, d),
-      new THREE.MeshStandardMaterial({ color: '#5c5348', roughness: 1 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(cx, 0.015, cz);
-    floor.receiveShadow = true;
-    group.add(floor);
+    groundParts.push(part(new THREE.PlaneGeometry(w, d), '#5c5348', cx, 0.015, cz, 0, 1, 1, 1, -Math.PI / 2));
     for (let i = 0; i < 10; i += 1) {
       pushMatrix(rubbleMatrices, cx + rand(-w / 2, w / 2), 0.1, cz + rand(-d / 2, d / 2), rand(0, 6), rand(0.5, 1.3));
     }
@@ -434,14 +472,10 @@ export function buildLevel(mission: MissionDef): LevelData {
     group.add(road);
   }
 
-  // shell craters (decor)
-  const craterMat = new THREE.MeshStandardMaterial({ color: pal.groundDark, roughness: 1, transparent: true, opacity: 0.8 });
+  // shell craters (decor) — opaque, baked into the ground batch
+  const craterColor = new THREE.Color(pal.ground).lerp(new THREE.Color(pal.groundDark), 0.85);
   for (let i = 0; i < L / 6; i += 1) {
-    const c = new THREE.Mesh(new THREE.CircleGeometry(rand(0.8, 1.8), 14), craterMat);
-    c.rotation.x = -Math.PI / 2;
-    c.position.set(rand(4, L - 4), 0.012, rand(-12, 12));
-    c.receiveShadow = true;
-    group.add(c);
+    groundParts.push(part(new THREE.CircleGeometry(rand(0.8, 1.8), 12), craterColor, rand(4, L - 4), 0.012, rand(-12, 12), 0, 1, 1, 1, -Math.PI / 2));
   }
 
   // extraction marker
@@ -461,15 +495,61 @@ export function buildLevel(mission: MissionDef): LevelData {
   line.rotation.x = -Math.PI / 2;
   line.position.set(extraction.x - 1.5, 0.03, 0);
   group.add(line);
-  const flag = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3), new THREE.MeshStandardMaterial({ color: '#555' }));
-  flag.position.set(extraction.x, 1.5, extraction.z);
-  group.add(flag);
-  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshStandardMaterial({ color: '#2f6d3a', side: THREE.DoubleSide }));
-  cloth.position.set(extraction.x + 0.55, 2.6, extraction.z);
-  group.add(cloth);
+  staticParts.push(part(new THREE.CylinderGeometry(0.05, 0.05, 3, 6), '#555555', extraction.x, 1.5, extraction.z));
+  staticParts.push(part(new THREE.BoxGeometry(1.1, 0.7, 0.03), '#2f6d3a', extraction.x + 0.55, 2.6, extraction.z));
+
+  // ---------- merged static batches (one draw call each) ----------
+  if (staticParts.length) {
+    const mesh = new THREE.Mesh(merged(staticParts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  if (groundParts.length) {
+    const mesh = new THREE.Mesh(
+      merged(groundParts),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+    );
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  if (wireParts.length) {
+    group.add(new THREE.Mesh(merged(wireParts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.5 })));
+  }
+  let canopies: Canopies | null = null;
+  if (canopyList.length) {
+    const geo = new THREE.IcosahedronGeometry(1, 1);
+    const alpha = new THREE.InstancedBufferAttribute(new Float32Array(canopyList.length).fill(0.95), 1);
+    alpha.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('instanceAlpha', alpha);
+    const mat = new THREE.MeshStandardMaterial({ color: pal.canopy, roughness: 1, flatShading: true, transparent: true });
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;\nvarying float vInstAlpha;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvInstAlpha = instanceAlpha;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vInstAlpha;')
+        .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse, opacity * vInstAlpha );');
+    };
+    const mesh = new THREE.InstancedMesh(geo, mat, canopyList.length);
+    const centers = new Float32Array(canopyList.length * 2);
+    canopyList.forEach(([x, y, z, r], i) => {
+      tmp.position.set(x, y, z);
+      tmp.rotation.set(0, (x * 13.7 + z * 7.1) % 6.28, 0);
+      tmp.scale.set(r, r * 0.75, r);
+      tmp.updateMatrix();
+      mesh.setMatrixAt(i, tmp.matrix);
+      centers[i * 2] = x;
+      centers[i * 2 + 1] = z;
+    });
+    mesh.castShadow = true;
+    group.add(mesh);
+    canopies = { mesh, centers, alpha };
+  }
 
   return {
     group,
+    grid: new ObstacleGrid(obstacles),
     obstacles,
     enemies,
     pickups,

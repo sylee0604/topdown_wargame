@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Input } from '../core/Input';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
+import { AutoScaler, loadQuality, loadShowFps, qualityProfile, saveQuality, saveShowFps, type QualityLevel, type QualityProfile } from '../core/Quality';
 import { Soldier, WeaponState, type Team } from '../entities/Soldier';
 import { Fx } from '../systems/Fx';
 import { Sfx } from '../systems/Sfx';
@@ -96,8 +97,17 @@ export class Game {
   private menuTime = 0;
   private extractionSmoke = 0;
 
+  private quality: QualityLevel = loadQuality();
+  private profile: QualityProfile = qualityProfile(this.quality);
+  private scaler = new AutoScaler(this.profile);
+  private readonly bootAntialias = this.profile.antialias;
+  private showFps = loadShowFps();
+  private fpsAcc = 0;
+  private fpsFrames = 0;
+  private fps = 0;
+
   constructor(private readonly canvas: HTMLCanvasElement) {
-    this.renderer = createRenderer(canvas);
+    this.renderer = createRenderer(canvas, this.profile.antialias);
     this.input = new Input(canvas);
     this.fx = new Fx(() => this.rng());
     this.hud = new Hud(
@@ -106,12 +116,13 @@ export class Game {
       () => this.toMenu(),
       () => this.startMission(this.missionIndex + 1),
       () => this.setPaused(false),
+      (q) => this.setQuality(q),
+      () => this.toggleFps(),
     );
     this.scene.add(this.world, this.fx.group, this.hemi, this.sun, this.sun.target);
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    // shadow frustum hugs the visible play area: sharper shadows from a smaller map
     const sc = this.sun.shadow.camera;
-    sc.left = -28; sc.right = 28; sc.top = 22; sc.bottom = -22; sc.near = 1; sc.far = 80;
+    sc.left = -24; sc.right = 24; sc.top = 19; sc.bottom = -19; sc.near = 1; sc.far = 70;
     this.sun.shadow.bias = -0.0008;
 
     window.addEventListener('keydown', this.onMenuKey);
@@ -119,7 +130,55 @@ export class Game {
     this.loadLevel(0);
     this.hud.showScreen('menu');
     this.installTestHooks();
-    resizeRenderer(this.renderer, this.camera, 2);
+    this.applyQuality();
+    this.hud.setQualityUi(this.quality, this.showFps, false);
+  }
+
+  // ------------------------------------------------------------------ graphics quality
+  private renderScale(): number {
+    return this.profile.dynamic ? this.scaler.scale : this.profile.maxScale;
+  }
+
+  private applyQuality(): void {
+    const shadows = this.profile.shadows && !this.scaler.shadowsOff;
+    this.sun.castShadow = shadows;
+    const size = this.profile.shadowSize;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.fx.density = this.profile.particles;
+    resizeRenderer(this.renderer, this.camera, this.renderScale());
+  }
+
+  private setQuality(q: QualityLevel): void {
+    this.quality = q;
+    saveQuality(q);
+    this.profile = qualityProfile(q);
+    this.scaler = new AutoScaler(this.profile);
+    this.applyQuality();
+    // antialiasing is fixed when the WebGL context is created
+    this.hud.setQualityUi(q, this.showFps, this.profile.antialias !== this.bootAntialias);
+    this.sfx.ui();
+  }
+
+  private toggleFps(): void {
+    this.showFps = !this.showFps;
+    saveShowFps(this.showFps);
+    this.hud.setQualityUi(this.quality, this.showFps, this.profile.antialias !== this.bootAntialias);
+  }
+
+  private measureFps(delta: number): void {
+    this.fpsAcc += delta;
+    this.fpsFrames += 1;
+    if (this.fpsAcc >= 0.5) {
+      this.fps = this.fpsFrames / this.fpsAcc;
+      this.fpsAcc = 0;
+      this.fpsFrames = 0;
+      this.hud.setFps(this.showFps ? this.fps : null, this.renderScale(), this.sun.castShadow);
+    }
+    if (this.state === 'play' && this.scaler.sample(delta)) this.applyQuality();
   }
 
   start(): void {
@@ -212,6 +271,8 @@ export class Game {
       this.world.add(e.group);
     }
 
+    this.soldiers = [this.player, ...this.allies, ...this.enemies];
+
     for (const p of level.pickups) {
       const mesh = makePickupMesh(p.type);
       mesh.position.set(p.x, 0, p.z);
@@ -281,9 +342,18 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ loop
+  private perf = { update: 0, render: 0 };
+
   private update(delta: number, _elapsed: number): void {
+    const t0 = performance.now();
+    this.updateInner(delta);
+    this.perf.update += (performance.now() - t0 - this.perf.update) * 0.05;
+  }
+
+  private updateInner(delta: number): void {
     this.frame += 1;
-    resizeRenderer(this.renderer, this.camera, 2);
+    resizeRenderer(this.renderer, this.camera, this.renderScale());
+    this.measureFps(delta);
     const dt = this.pausedForScreenshot ? 0 : delta;
 
     if (this.state === 'menu') {
@@ -304,7 +374,9 @@ export class Game {
   }
 
   private render(): void {
+    const t0 = performance.now();
     this.renderer.render(this.scene, this.camera);
+    this.perf.render += (performance.now() - t0 - this.perf.render) * 0.05;
   }
 
   private updateMenuCamera(): void {
@@ -357,10 +429,11 @@ export class Game {
     if (live) this.updateCanopies();
   }
 
-  private *allSoldiers(): Generator<Soldier> {
-    yield this.player;
-    yield* this.allies;
-    yield* this.enemies;
+  /** flat cached list (rebuilt on level load) — avoids generator allocations in hot loops */
+  private soldiers: Soldier[] = [];
+
+  private allSoldiers(): Soldier[] {
+    return this.soldiers;
   }
 
   // ------------------------------------------------------------------ player
@@ -581,7 +654,8 @@ export class Game {
         const ez = b.z + b.dz * step;
         let bestT = 2;
         let bestObs = -1;
-        for (let i = 0; i < obs.length; i += 1) {
+        const near = this.level!.grid.query(Math.min(b.x, ex), Math.min(b.z, ez), Math.max(b.x, ex), Math.max(b.z, ez));
+        for (const i of near) {
           const o = obs[i];
           if (o.kind === 'wire') continue;
           if (o.kind === 'low' && b.passed.includes(i)) continue;
@@ -789,7 +863,9 @@ export class Game {
       const nz = p.z + g.vel.z * dt;
       let ny = p.y + g.vel.y * dt;
       // bounce off solid obstacles (walls always, low cover when low)
-      for (const o of this.level!.obstacles) {
+      const obs = this.level!.obstacles;
+      for (const i of this.level!.grid.query(nx, nz, nx, nz)) {
+        const o = obs[i];
         if (o.kind === 'wire') continue;
         if (o.kind === 'low' && ny > 0.8) continue;
         if (nx > o.minX && nx < o.maxX && nz > o.minZ && nz < o.maxZ) {
@@ -829,7 +905,7 @@ export class Game {
     this.fx.explosion(this.tmpV, R);
     this.sfx.explosion(Math.hypot(p.x - this.player.pos.x, p.z - this.player.pos.z));
     this.makeNoise(this.tmpV, 22);
-    for (const s of [...this.allSoldiers()]) {
+    for (const s of this.allSoldiers()) {
       if (!s.alive) continue;
       const d = Math.hypot(s.pos.x - p.x, s.pos.z - p.z);
       if (d > R) continue;
@@ -1114,7 +1190,9 @@ export class Game {
   }
 
   private resolve(s: Soldier, r: number): void {
-    for (const o of this.level!.obstacles) {
+    const obs = this.level!.obstacles;
+    for (const i of this.level!.grid.query(s.pos.x - r, s.pos.z - r, s.pos.x + r, s.pos.z + r)) {
+      const o = obs[i];
       if (o.kind === 'wire') continue;
       const cx = Math.max(o.minX, Math.min(s.pos.x, o.maxX));
       const cz = Math.max(o.minZ, Math.min(s.pos.z, o.maxZ));
@@ -1142,14 +1220,18 @@ export class Game {
   }
 
   private wireFactor(x: number, z: number): number {
-    for (const o of this.level!.obstacles) {
+    const obs = this.level!.obstacles;
+    for (const i of this.level!.grid.query(x - 0.4, z, x + 0.4, z)) {
+      const o = obs[i];
       if (o.kind === 'wire' && x > o.minX - 0.3 && x < o.maxX + 0.3 && z > o.minZ && z < o.maxZ) return 0.35;
     }
     return 1;
   }
 
   private lineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
-    for (const o of this.level!.obstacles) {
+    const obs = this.level!.obstacles;
+    for (const i of this.level!.grid.query(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz))) {
+      const o = obs[i];
       if (o.kind !== 'wall') continue;
       const t = segAabb(ax, az, bx, bz, o);
       if (t >= 0 && t <= 1) return false;
@@ -1158,7 +1240,9 @@ export class Game {
   }
 
   private lowCoverBetween(ax: number, az: number, bx: number, bz: number): boolean {
-    for (const o of this.level!.obstacles) {
+    const obs = this.level!.obstacles;
+    for (const i of this.level!.grid.query(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz))) {
+      const o = obs[i];
       if (o.kind !== 'low') continue;
       const t = segAabb(ax, az, bx, bz, o);
       if (t > 0 && t <= 1) return true;
@@ -1167,7 +1251,9 @@ export class Game {
   }
 
   private nearLowCover(x: number, z: number, r: number): boolean {
-    for (const o of this.level!.obstacles) {
+    const obs = this.level!.obstacles;
+    for (const i of this.level!.grid.query(x - r, z - r, x + r, z + r)) {
+      const o = obs[i];
       if (o.kind !== 'low') continue;
       const cx = Math.max(o.minX, Math.min(x, o.maxX));
       const cz = Math.max(o.minZ, Math.min(z, o.maxZ));
@@ -1198,20 +1284,23 @@ export class Game {
   }
 
   private updateCanopies(): void {
-    const lv = this.level!;
+    const c = this.level!.canopies;
+    if (!c) return;
     const p = this.player.pos;
-    for (const c of lv.canopies) {
-      const dp = Math.hypot(c.position.x - p.x, c.position.z - p.z);
-      const da = Math.hypot(c.position.x - this.aim.x, c.position.z - this.aim.z);
-      const target = dp < 3.4 || da < 2.8 ? 0.28 : 0.95;
-      const m = c.material as THREE.MeshStandardMaterial;
-      m.opacity += (target - m.opacity) * 0.15;
-      m.depthWrite = m.opacity > 0.9;
-      for (const child of c.children) {
-        const cm = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        cm.opacity = m.opacity;
+    const arr = c.alpha.array as Float32Array;
+    let changed = false;
+    for (let i = 0; i < arr.length; i += 1) {
+      const x = c.centers[i * 2];
+      const z = c.centers[i * 2 + 1];
+      const near = (x - p.x) ** 2 + (z - p.z) ** 2 < 3.4 * 3.4 || (x - this.aim.x) ** 2 + (z - this.aim.z) ** 2 < 2.8 * 2.8;
+      const target = near ? 0.28 : 0.95;
+      const v = arr[i] + (target - arr[i]) * 0.15;
+      if (Math.abs(v - arr[i]) > 0.002) {
+        arr[i] = v;
+        changed = true;
       }
     }
+    if (changed) c.alpha.needsUpdate = true;
   }
 
   private updateHud(dt: number): void {
@@ -1316,6 +1405,7 @@ export class Game {
         this.reducedMotion = enabled;
       },
       hideDebugUi: () => undefined,
+      setQuality: (q: QualityLevel) => this.setQuality(q),
       godMode: (on: boolean) => {
         this.godMode = on;
       },
@@ -1362,6 +1452,8 @@ export class Game {
       ammo: this.player ? { clip: this.currentWeapon().clip, reserve: this.currentWeapon().ammo, weapon: this.currentWeapon().def.id } : null,
       extractionX: lv?.extraction.x ?? 0,
       shots: this.stats.shots,
+      perf: { ...this.perf },
+      quality: { level: this.quality, scale: this.renderScale(), shadows: this.sun.castShadow, fps: this.fps },
       hits: this.stats.hits,
       player: {
         position: { x: this.player?.pos.x ?? 0, y: 0, z: this.player?.pos.z ?? 0 },

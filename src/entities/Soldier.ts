@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { merged, part } from '../utils/geometry';
 import { WEAPONS, type WeaponDef, type WeaponId } from '../game/data';
 
 export type Team = 'player' | 'ally' | 'enemy';
@@ -45,11 +46,14 @@ export class WeaponState {
   }
 }
 
-const SKIN = new THREE.MeshStandardMaterial({ color: '#c99b78', roughness: 0.8 });
-const DARK = new THREE.MeshStandardMaterial({ color: '#2b2a24', roughness: 0.8 });
-const GUN_WOOD = new THREE.MeshStandardMaterial({ color: '#5a3b22', roughness: 0.7 });
-const GUN_METAL = new THREE.MeshStandardMaterial({ color: '#25272a', roughness: 0.45, metalness: 0.7 });
-const BOOT = new THREE.MeshStandardMaterial({ color: '#2a2219', roughness: 0.9 });
+const SKIN = '#c99b78';
+const DARK = '#2b2a24';
+const GUN_WOOD = '#5a3b22';
+const GUN_METAL = '#25272a';
+const BOOT = '#2a2219';
+
+/** shared by every gun: one draw call per gun */
+const GUN_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 });
 
 const UNIFORM: Record<Team, { cloth: string; helmet: string; pack: string; ring: string }> = {
   player: { cloth: '#6b6a3a', helmet: '#4f5a2c', pack: '#7d7652', ring: '#ffd24a' },
@@ -57,11 +61,49 @@ const UNIFORM: Record<Team, { cloth: string; helmet: string; pack: string; ring:
   enemy: { cloth: '#5f6b66', helmet: '#4a524f', pack: '#3d3a33', ring: '#ff4b3a' },
 };
 
-const box = (w: number, h: number, d: number, mat: THREE.Material) => {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-  m.castShadow = true;
-  return m;
-};
+// body / leg geometry is identical per team: build once and share
+const bodyCache = new Map<Team, { body: THREE.BufferGeometry; leg: THREE.BufferGeometry }>();
+function teamGeometry(team: Team) {
+  const cached = bodyCache.get(team);
+  if (cached) return cached;
+  const u = UNIFORM[team];
+  const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+  const parts = [
+    part(box(0.38, 0.6, 0.56), u.cloth, 0, 1.04, 0),
+    part(box(0.4, 0.08, 0.58), DARK, 0, 0.78, 0),
+    part(box(0.22, 0.42, 0.44), u.pack, -0.28, 1.08, 0),
+    part(new THREE.SphereGeometry(0.15, 8, 6), SKIN, 0, 1.48, 0),
+    part(new THREE.SphereGeometry(0.23, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), u.helmet, 0, 1.5, 0, 0, 1, team === 'enemy' ? 0.95 : 1, 1),
+    part(box(0.42, 0.13, 0.13), u.cloth, 0.18, 1.12, 0.22, 0.5),
+    part(box(0.36, 0.13, 0.13), u.cloth, 0.12, 1.1, -0.2, -0.35),
+  ];
+  if (team === 'enemy') parts.push(part(new THREE.CylinderGeometry(0.24, 0.29, 0.1, 10, 1, true), u.helmet, 0, 1.47, 0));
+  else parts.push(part(new THREE.CylinderGeometry(0.26, 0.26, 0.03, 12), u.helmet, 0, 1.5, 0));
+  const leg = merged([part(box(0.2, 0.62, 0.2), u.cloth, 0, -0.31, 0), part(box(0.26, 0.14, 0.2), BOOT, 0.04, -0.62, 0)]);
+  const res = { body: merged(parts), leg };
+  bodyCache.set(team, res);
+  return res;
+}
+
+const gunCache = new Map<string, { geo: THREE.BufferGeometry; length: number }>();
+function gunGeometry(def: WeaponDef) {
+  const cached = gunCache.get(def.id);
+  if (cached) return cached;
+  let length = 0.95;
+  if (def.sound === 'smg') length = 0.62;
+  if (def.sound === 'pistol') length = 0.28;
+  if (def.id === 'mg42' || def.id === 'bar') length = 1.1;
+  const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+  const parts = [part(box(length, 0.06, 0.06), GUN_METAL, length / 2, 0, 0)];
+  if (def.sound !== 'pistol') parts.push(part(box(length * 0.45, 0.1, 0.08), GUN_WOOD, length * 0.18, -0.03, 0));
+  if (def.sound === 'smg') parts.push(part(box(0.06, 0.2, 0.05), GUN_METAL, length * 0.4, -0.12, 0));
+  if (def.id === 'mg42') parts.push(part(box(0.14, 0.14, 0.14), GUN_METAL, 0.35, -0.05, 0.1));
+  const res = { geo: merged(parts), length };
+  gunCache.set(def.id, res);
+  return res;
+}
+
+const RING_GEO = new THREE.RingGeometry(0.5, 0.6, 24);
 
 export class Soldier {
   readonly group = new THREE.Group();
@@ -107,53 +149,20 @@ export class Soldier {
     this.maxHp = hp;
     this.weapon = new WeaponState(weaponId);
     const u = UNIFORM[team];
-    this.cloth = new THREE.MeshStandardMaterial({ color: u.cloth, roughness: 0.9, emissive: '#000000' });
-    const helmetMat = new THREE.MeshStandardMaterial({ color: u.helmet, roughness: 0.6, metalness: 0.2 });
-    const packMat = new THREE.MeshStandardMaterial({ color: u.pack, roughness: 0.9 });
+    // one material per soldier so the hit flash only tints this soldier
+    this.cloth = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, emissive: '#000000' });
+    const geo = teamGeometry(team);
 
-    // legs (pivot at hip)
     for (const [leg, z] of [[this.legL, 0.13], [this.legR, -0.13]] as const) {
-      const thigh = box(0.2, 0.62, 0.2, this.cloth);
-      thigh.position.y = -0.31;
-      const boot = box(0.26, 0.14, 0.2, BOOT);
-      boot.position.set(0.04, -0.62, 0);
-      leg.add(thigh, boot);
+      const m = new THREE.Mesh(geo.leg, this.cloth);
+      m.castShadow = true;
+      leg.add(m);
       leg.position.set(0, 0.72, z);
       this.body.add(leg);
     }
-
-    const torso = box(0.38, 0.6, 0.56, this.cloth);
-    torso.position.y = 1.04;
-    const belt = box(0.4, 0.08, 0.58, DARK);
-    belt.position.y = 0.78;
-    const pack = box(0.22, 0.42, 0.44, packMat);
-    pack.position.set(-0.28, 1.08, 0);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), SKIN);
-    head.position.y = 1.48;
-    head.castShadow = true;
-    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.23, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), helmetMat);
-    helmet.position.y = 1.5;
-    helmet.castShadow = true;
-    if (team === 'enemy') {
-      // flared skirt of the German helmet
-      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.29, 0.1, 12, 1, true), helmetMat);
-      skirt.position.y = 1.47;
-      this.body.add(skirt);
-      helmet.scale.set(1, 0.95, 1);
-    } else {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.03, 14), helmetMat);
-      brim.position.y = 1.5;
-      this.body.add(brim);
-    }
-
-    // arms reaching forward to the gun
-    const armL = box(0.42, 0.13, 0.13, this.cloth);
-    armL.position.set(0.18, 1.12, 0.22);
-    armL.rotation.y = 0.5;
-    const armR = box(0.36, 0.13, 0.13, this.cloth);
-    armR.position.set(0.12, 1.1, -0.2);
-    armR.rotation.y = -0.35;
-    this.body.add(torso, belt, pack, head, helmet, armL, armR);
+    const bodyMesh = new THREE.Mesh(geo.body, this.cloth);
+    bodyMesh.castShadow = true;
+    this.body.add(bodyMesh);
 
     this.gunHolder.position.set(0.18, 1.12, -0.02);
     this.body.add(this.gunHolder);
@@ -162,40 +171,22 @@ export class Soldier {
     this.group.add(this.body);
 
     this.ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.5, 0.6, 28),
+      RING_GEO,
       new THREE.MeshBasicMaterial({ color: u.ring, transparent: true, opacity: team === 'enemy' ? 0.0 : 0.55, depthWrite: false }),
     );
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.03;
+    this.ring.visible = team !== 'enemy';
     this.group.add(this.ring);
   }
 
   buildGun(): void {
     this.gunHolder.clear();
-    const def = this.weapon.def;
-    let length = 0.95;
-    if (def.sound === 'smg') length = 0.62;
-    if (def.sound === 'pistol') length = 0.28;
-    if (def.id === 'mg42' || def.id === 'bar') length = 1.1;
-    const barrel = box(length, 0.06, 0.06, GUN_METAL);
-    barrel.position.x = length / 2;
-    this.gunHolder.add(barrel);
-    if (def.sound !== 'pistol') {
-      const stock = box(length * 0.45, 0.1, 0.08, GUN_WOOD);
-      stock.position.set(length * 0.18, -0.03, 0);
-      this.gunHolder.add(stock);
-    }
-    if (def.sound === 'smg') {
-      const mag = box(0.06, 0.2, 0.05, GUN_METAL);
-      mag.position.set(length * 0.4, -0.12, 0);
-      this.gunHolder.add(mag);
-    }
-    if (def.id === 'mg42') {
-      const drum = box(0.14, 0.14, 0.14, GUN_METAL);
-      drum.position.set(0.35, -0.05, 0.1);
-      this.gunHolder.add(drum);
-    }
-    this.muzzle.position.set(length + 0.05, 0, 0);
+    const g = gunGeometry(this.weapon.def);
+    const mesh = new THREE.Mesh(g.geo, GUN_MAT);
+    mesh.castShadow = true;
+    this.gunHolder.add(mesh);
+    this.muzzle.position.set(g.length + 0.05, 0, 0);
     this.gunHolder.add(this.muzzle);
   }
 
@@ -205,7 +196,9 @@ export class Soldier {
 
   setAlertRing(alert: boolean): void {
     if (this.team !== 'enemy') return;
-    (this.ring.material as THREE.MeshBasicMaterial).opacity = alert && this.alive ? 0.45 : 0;
+    const on = alert && this.alive;
+    this.ring.visible = on;
+    (this.ring.material as THREE.MeshBasicMaterial).opacity = on ? 0.45 : 0;
   }
 
   hit(dmg: number): void {
@@ -261,9 +254,8 @@ export class Soldier {
   }
 
   dispose(): void {
-    this.group.traverse((o) => {
-      if (o instanceof THREE.Mesh) o.geometry.dispose();
-    });
+    // geometry is shared per team / weapon; only per-soldier materials are freed
     this.cloth.dispose();
+    (this.ring.material as THREE.Material).dispose();
   }
 }

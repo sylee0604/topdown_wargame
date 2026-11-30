@@ -1,10 +1,17 @@
 import { MISSIONS, WEAPONS, type MissionDef } from '../game/data';
+import { QUALITY_LABEL, type QualityLevel } from '../core/Quality';
 import type { WeaponState } from '../entities/Soldier';
 
+// element lookups are cached: the HUD is updated every frame
+const elCache = new Map<string, HTMLElement>();
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
-  const el = document.querySelector<T>(sel);
-  if (!el) throw new Error(`Missing ${sel}`);
-  return el;
+  let el = elCache.get(sel);
+  if (!el) {
+    el = document.querySelector<HTMLElement>(sel) ?? undefined;
+    if (!el) throw new Error(`Missing ${sel}`);
+    elCache.set(sel, el);
+  }
+  return el as T;
 };
 
 export interface ResultStats {
@@ -37,7 +44,15 @@ export class Hud {
     private readonly onMenu: () => void,
     private readonly onNext: () => void,
     private readonly onResume: () => void,
+    private readonly onQuality: (q: QualityLevel) => void,
+    private readonly onToggleFps: () => void,
   ) {
+    document.querySelectorAll<HTMLButtonElement>('[data-settings] [data-q]').forEach((b) => {
+      b.addEventListener('click', () => this.onQuality(b.dataset.q as QualityLevel));
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-settings] [data-fps]').forEach((b) => {
+      b.addEventListener('click', () => this.onToggleFps());
+    });
     this.buildMissionCards();
     $('#start-btn').addEventListener('click', () => this.onStart(this.selected));
     $('#retry-btn').addEventListener('click', () => this.onRetry());
@@ -121,6 +136,17 @@ export class Hud {
     this.showScreen('result');
   }
 
+  private readonly styleCache = new WeakMap<HTMLElement, Map<string, string>>();
+
+  /** write an inline style only when it actually changed (avoids layout work) */
+  private style(el: HTMLElement, prop: 'width' | 'opacity', value: string): void {
+    let m = this.styleCache.get(el);
+    if (!m) this.styleCache.set(el, (m = new Map()));
+    if (m.get(prop) === value) return;
+    m.set(prop, value);
+    el.style[prop] = value;
+  }
+
   private set(sel: string, value: string, html = false): void {
     if (this.cache.get(sel) === value) return;
     this.cache.set(sel, value);
@@ -135,7 +161,7 @@ export class Hud {
   }): void {
     const hpPct = Math.max(0, d.hp / d.maxHp);
     const fill = $('#hp-fill');
-    fill.style.width = `${hpPct * 100}%`;
+    this.style(fill, 'width', `${(hpPct * 100).toFixed(1)}%`);
     fill.classList.toggle('ok', hpPct > 0.4);
     this.set('#hp-text', String(Math.max(0, Math.ceil(d.hp))));
     this.set('#kills', String(d.kills));
@@ -152,21 +178,50 @@ export class Hud {
     $('#clip-pips').classList.toggle('dense', w.def.clip > 25);
     $('#reload-tag').classList.toggle('hidden', !w.reloading);
     $('#reload-bar').classList.toggle('hidden', !w.reloading);
-    if (w.reloading) $('#reload-fill').style.width = `${(1 - w.reloadTimer / w.def.reload) * 100}%`;
+    if (w.reloading) this.style($('#reload-fill'), 'width', `${((1 - w.reloadTimer / w.def.reload) * 100).toFixed(0)}%`);
     this.set('#nades', d.nades > 0 ? '●'.repeat(d.nades) : '—');
     this.set('#squad-list', d.squad.map((s) => `<i class="${s.alive ? (s.order ? 'order' : '') : 'dead'}"></i>`).join('') || '<span class="sub">없음</span>', true);
     const prompt = $('#prompt');
     prompt.classList.toggle('hidden', !d.prompt);
     if (d.prompt) this.set('#prompt', d.prompt, true);
     $('#stance').classList.toggle('hidden', !d.crouched);
-    this.vignette.style.opacity = String(Math.min(1, d.damageFlash + (hpPct < 0.3 ? 0.35 : 0)));
+    this.style(this.vignette, 'opacity', Math.min(1, d.damageFlash + (hpPct < 0.3 ? 0.35 : 0)).toFixed(2));
     this.crosshair.classList.toggle('reloading', w.reloading);
   }
+
+  setQualityUi(q: QualityLevel, showFps: boolean, needsReload: boolean): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-settings] [data-q]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.q === q);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-settings] [data-fps]').forEach((b) => {
+      b.classList.toggle('on', showFps);
+      b.textContent = showFps ? 'FPS 표시 켬' : 'FPS 표시 끔';
+    });
+    document.querySelectorAll<HTMLElement>('[data-settings] [data-q-note]').forEach((n) => {
+      n.textContent = needsReload ? '안티앨리어싱은 새로고침 후 적용' : `현재: ${QUALITY_LABEL[q]}`;
+    });
+    if (!showFps) $('#fps').classList.add('hidden');
+  }
+
+  setFps(fps: number | null, scale: number, shadows: boolean): void {
+    const el = $('#fps');
+    if (fps === null) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    el.textContent = `${Math.round(fps)} FPS · 해상도 ${Math.round(scale * 100)}%${shadows ? '' : ' · 그림자 끔'}`;
+    el.classList.toggle('warn', fps < 45 && fps >= 28);
+    el.classList.toggle('bad', fps < 28);
+  }
+
+  private crosshairBars: HTMLElement[] | null = null;
 
   crosshairAt(x: number, y: number, radius: number, dt: number): void {
     this.crosshair.style.transform = `translate(${x}px, ${y}px)`;
     const r = Math.max(5, Math.min(70, radius));
-    const [a, b, c, e] = Array.from(this.crosshair.querySelectorAll('i')) as HTMLElement[];
+    this.crosshairBars ??= Array.from(this.crosshair.querySelectorAll('i')) as HTMLElement[];
+    const [a, b, c, e] = this.crosshairBars;
     a.style.left = `${-r - 9}px`;
     b.style.left = `${r}px`;
     c.style.top = `${-r - 9}px`;

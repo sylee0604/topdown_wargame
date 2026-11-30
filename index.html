@@ -50,6 +50,7 @@
         <div id="stance" class="tag hidden">앉음</div>
       </section>
 
+      <div id="fps" class="mono hidden"></div>
       <div id="crosshair" class="hidden"><i></i><i></i><i></i><i></i><b></b></div>
 
       <section id="menu" class="screen">
@@ -89,6 +90,17 @@
             <span><kbd>Q</kbd> 분대 지점 이동 · <kbd>F</kbd> 집결</span>
             <span><kbd>Esc</kbd> 일시정지 · <kbd>M</kbd> 소리</span>
           </footer>
+          <div class="settings" data-settings>
+            <span class="label">그래픽</span>
+            <span class="seg">
+              <button type="button" data-q="auto" title="프레임에 맞춰 해상도·그림자를 자동 조절">자동</button>
+              <button type="button" data-q="low" title="그림자 끔 · 해상도 70%">낮음</button>
+              <button type="button" data-q="medium" title="그림자 1024 · 해상도 100%">중간</button>
+              <button type="button" data-q="high" title="그림자 2048 · 고해상도 · 안티앨리어싱">높음</button>
+            </span>
+            <button type="button" class="ghost small" data-fps>FPS 표시</button>
+            <span class="sub" data-q-note></span>
+          </div>
         </div>
       </section>
 
@@ -113,6 +125,17 @@
             <button id="resume-btn" type="button">계속 <span class="sub">Esc</span></button>
             <button id="pause-retry-btn" type="button" class="ghost">재시작 <span class="sub">R</span></button>
             <button id="pause-menu-btn" type="button" class="ghost">작전 선택</button>
+          </div>
+          <div class="settings" data-settings>
+            <span class="label">그래픽</span>
+            <span class="seg">
+              <button type="button" data-q="auto" title="프레임에 맞춰 해상도·그림자를 자동 조절">자동</button>
+              <button type="button" data-q="low" title="그림자 끔 · 해상도 70%">낮음</button>
+              <button type="button" data-q="medium" title="그림자 1024 · 해상도 100%">중간</button>
+              <button type="button" data-q="high" title="그림자 2048 · 고해상도 · 안티앨리어싱">높음</button>
+            </span>
+            <button type="button" class="ghost small" data-fps>FPS 표시</button>
+            <span class="sub" data-q-note></span>
           </div>
         </div>
       </section>

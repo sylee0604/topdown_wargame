@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 
-export function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+export function createRenderer(canvas: HTMLCanvasElement, antialias: boolean): THREE.WebGLRenderer {
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias,
     alpha: false,
     powerPreference: 'high-performance',
+    stencil: false,
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -15,21 +16,24 @@ export function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
   return renderer;
 }
 
+/**
+ * Sizes the drawing buffer to CSS size × scale. scale < 1 renders fewer
+ * pixels and lets the browser upscale (big win on laptops / integrated GPUs).
+ */
 export function resizeRenderer(
   renderer: THREE.WebGLRenderer,
   camera: THREE.PerspectiveCamera,
-  maxDpr = 2,
+  scale: number,
 ): boolean {
   const canvas = renderer.domElement;
   const width = Math.max(1, Math.floor(canvas.clientWidth));
   const height = Math.max(1, Math.floor(canvas.clientHeight));
-  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-  const bufferWidth = Math.floor(width * dpr);
-  const bufferHeight = Math.floor(height * dpr);
+  const bufferWidth = Math.floor(width * scale);
+  const bufferHeight = Math.floor(height * scale);
   const needsResize = canvas.width !== bufferWidth || canvas.height !== bufferHeight;
 
   if (needsResize) {
-    renderer.setPixelRatio(dpr);
+    renderer.setPixelRatio(scale);
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();

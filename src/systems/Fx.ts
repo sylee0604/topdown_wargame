@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 
 const MAX_PARTICLES = 1400;
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const BLACK = new THREE.Color(0, 0, 0);
+const tmpObj = new THREE.Object3D();
+const tmpCol = new THREE.Color();
 
 interface Particle {
   life: number;
@@ -27,12 +31,19 @@ export class Fx {
   private readonly points: THREE.Points;
   private cursor = 0;
 
-  private readonly tracers: { mesh: THREE.Mesh; life: number }[] = [];
+  // tracers, muzzle flashes and ground decals are each ONE instanced draw call
+  private readonly tracerMesh: THREE.InstancedMesh;
+  private readonly tracerLife = new Float32Array(160);
+  private readonly tracerColor: THREE.Color[] = [];
   private tracerCursor = 0;
-  private readonly flashes: { mesh: THREE.Mesh; life: number }[] = [];
+  private readonly flashMesh: THREE.InstancedMesh;
+  private readonly flashLife = new Float32Array(40);
   private flashCursor = 0;
-  private readonly decals: THREE.Mesh[] = [];
+  private readonly decalMesh: THREE.InstancedMesh;
   private decalCursor = 0;
+  private dirty = { tracer: false, flash: false, decal: false };
+  /** particle count multiplier from the graphics quality setting */
+  density = 1;
   private readonly light = new THREE.PointLight('#ffb35c', 0, 14, 1.6);
   private lightLife = 0;
   trauma = 0;
@@ -75,36 +86,43 @@ export class Fx {
 
     const tracerGeo = new THREE.BoxGeometry(1, 0.05, 0.05);
     tracerGeo.translate(0.5, 0, 0);
-    for (let i = 0; i < 160; i += 1) {
-      const mesh = new THREE.Mesh(
-        tracerGeo,
-        new THREE.MeshBasicMaterial({ color: '#ffe2a0', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }),
-      );
-      mesh.visible = false;
-      this.group.add(mesh);
-      this.tracers.push({ mesh, life: 0 });
+    this.tracerMesh = new THREE.InstancedMesh(
+      tracerGeo,
+      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+      this.tracerLife.length,
+    );
+    for (let i = 0; i < this.tracerLife.length; i += 1) {
+      this.tracerMesh.setMatrixAt(i, ZERO);
+      this.tracerMesh.setColorAt(i, BLACK);
+      this.tracerColor.push(new THREE.Color());
     }
+    this.tracerMesh.frustumCulled = false;
+    this.group.add(this.tracerMesh);
 
-    const flashTex = makeFlashTexture();
-    for (let i = 0; i < 40; i += 1) {
-      const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({ map: flashTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, color: '#ffd08a' }),
-      );
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.visible = false;
-      this.group.add(mesh);
-      this.flashes.push({ mesh, life: 0 });
-    }
+    const flashGeo = new THREE.PlaneGeometry(1, 1);
+    flashGeo.rotateX(-Math.PI / 2);
+    this.flashMesh = new THREE.InstancedMesh(
+      flashGeo,
+      new THREE.MeshBasicMaterial({ map: makeFlashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+      this.flashLife.length,
+    );
+    for (let i = 0; i < this.flashLife.length; i += 1) this.flashMesh.setMatrixAt(i, ZERO);
+    this.flashMesh.frustumCulled = false;
+    this.group.add(this.flashMesh);
 
     const decalGeo = new THREE.CircleGeometry(1, 12);
+    decalGeo.rotateX(-Math.PI / 2);
+    this.decalMesh = new THREE.InstancedMesh(
+      decalGeo,
+      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.7, depthWrite: false }),
+      90,
+    );
     for (let i = 0; i < 90; i += 1) {
-      const mesh = new THREE.Mesh(decalGeo, new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0, depthWrite: false }));
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.visible = false;
-      this.group.add(mesh);
-      this.decals.push(mesh);
+      this.decalMesh.setMatrixAt(i, ZERO);
+      this.decalMesh.setColorAt(i, BLACK);
     }
+    this.decalMesh.frustumCulled = false;
+    this.group.add(this.decalMesh);
     this.group.add(this.light);
   }
 
@@ -114,6 +132,7 @@ export class Fx {
     life: number, size: number, color: THREE.ColorRepresentation, alpha = 1,
     opts: { grow?: number; gravity?: number; drag?: number } = {},
   ): void {
+    if (this.density < 1 && Math.random() > this.density) return;
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_PARTICLES;
     const p = this.parts[i];
@@ -137,26 +156,31 @@ export class Fx {
   }
 
   tracer(from: THREE.Vector3, to: THREE.Vector3, enemy: boolean): void {
-    const t = this.tracers[this.tracerCursor];
-    this.tracerCursor = (this.tracerCursor + 1) % this.tracers.length;
+    const i = this.tracerCursor;
+    this.tracerCursor = (this.tracerCursor + 1) % this.tracerLife.length;
     const len = from.distanceTo(to);
-    t.mesh.position.copy(from);
-    t.mesh.scale.set(len, enemy ? 1.3 : 1, enemy ? 1.3 : 1);
-    t.mesh.rotation.set(0, -Math.atan2(to.z - from.z, to.x - from.x), 0);
-    (t.mesh.material as THREE.MeshBasicMaterial).color.set(enemy ? '#ff9a6a' : '#fff0b8');
-    t.mesh.visible = true;
-    t.life = 0.07;
+    tmpObj.position.copy(from);
+    tmpObj.rotation.set(0, -Math.atan2(to.z - from.z, to.x - from.x), 0);
+    tmpObj.scale.set(len, enemy ? 1.3 : 1, enemy ? 1.3 : 1);
+    tmpObj.updateMatrix();
+    this.tracerMesh.setMatrixAt(i, tmpObj.matrix);
+    this.tracerColor[i].set(enemy ? '#ff9a6a' : '#fff0b8');
+    this.tracerMesh.setColorAt(i, this.tracerColor[i]);
+    this.tracerLife[i] = 0.07;
+    this.dirty.tracer = true;
   }
 
   muzzleFlash(pos: THREE.Vector3, angle: number, scale = 1): void {
-    const f = this.flashes[this.flashCursor];
-    this.flashCursor = (this.flashCursor + 1) % this.flashes.length;
-    f.mesh.position.set(pos.x + Math.cos(angle) * 0.2, pos.y, pos.z + Math.sin(angle) * 0.2);
-    f.mesh.rotation.z = -angle;
-    const s = (0.8 + this.rng() * 0.5) * scale;
-    f.mesh.scale.set(s * 1.4, s * 0.8, 1);
-    f.mesh.visible = true;
-    f.life = 0.05;
+    const i = this.flashCursor;
+    this.flashCursor = (this.flashCursor + 1) % this.flashLife.length;
+    const sc = (0.8 + this.rng() * 0.5) * scale;
+    tmpObj.position.set(pos.x + Math.cos(angle) * 0.2, pos.y, pos.z + Math.sin(angle) * 0.2);
+    tmpObj.rotation.set(0, -angle, 0);
+    tmpObj.scale.set(sc * 1.4, 1, sc * 0.8);
+    tmpObj.updateMatrix();
+    this.flashMesh.setMatrixAt(i, tmpObj.matrix);
+    this.flashLife[i] = 0.05;
+    this.dirty.flash = true;
     for (let i = 0; i < 2; i += 1) {
       this.emit(pos.x, pos.y, pos.z, Math.cos(angle) * 1.5 + (this.rng() - 0.5), 0.6, Math.sin(angle) * 1.5 + (this.rng() - 0.5),
         0.5, 0.25, '#bdb6a6', 0.25, { grow: 0.8, drag: 2 });
@@ -217,14 +241,17 @@ export class Fx {
   }
 
   decal(x: number, z: number, r: number, color: string, opacity: number): void {
-    const d = this.decals[this.decalCursor];
-    this.decalCursor = (this.decalCursor + 1) % this.decals.length;
-    d.position.set(x, 0.02 + this.decalCursor * 0.0001, z);
-    d.scale.setScalar(r);
-    const m = d.material as THREE.MeshBasicMaterial;
-    m.color.set(color);
-    m.opacity = opacity;
-    d.visible = true;
+    const i = this.decalCursor;
+    this.decalCursor = (this.decalCursor + 1) % 90;
+    tmpObj.position.set(x, 0.02 + i * 0.0001, z);
+    tmpObj.rotation.set(0, 0, 0);
+    tmpObj.scale.setScalar(r);
+    tmpObj.updateMatrix();
+    this.decalMesh.setMatrixAt(i, tmpObj.matrix);
+    // opacity is shared by the batch; fold the requested opacity into the colour
+    tmpCol.set(color).multiplyScalar(Math.min(1, opacity / 0.7));
+    this.decalMesh.setColorAt(i, tmpCol);
+    this.dirty.decal = true;
   }
 
   addTrauma(t: number): void {
@@ -234,9 +261,16 @@ export class Fx {
   clear(): void {
     for (const p of this.parts) p.life = 0;
     this.sizes.fill(0);
-    for (const t of this.tracers) t.mesh.visible = false;
-    for (const f of this.flashes) f.mesh.visible = false;
-    for (const d of this.decals) d.visible = false;
+    for (let i = 0; i < this.tracerLife.length; i += 1) {
+      this.tracerLife[i] = 0;
+      this.tracerMesh.setMatrixAt(i, ZERO);
+    }
+    for (let i = 0; i < this.flashLife.length; i += 1) {
+      this.flashLife[i] = 0;
+      this.flashMesh.setMatrixAt(i, ZERO);
+    }
+    for (let i = 0; i < 90; i += 1) this.decalMesh.setMatrixAt(i, ZERO);
+    this.dirty = { tracer: true, flash: true, decal: true };
     this.trauma = 0;
     this.light.intensity = 0;
   }
@@ -276,17 +310,36 @@ export class Fx {
     geo.attributes.color.needsUpdate = true;
     geo.attributes.size.needsUpdate = true;
 
-    for (const t of this.tracers) {
-      if (!t.mesh.visible) continue;
-      t.life -= dt;
-      (t.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, t.life / 0.07);
-      if (t.life <= 0) t.mesh.visible = false;
+    for (let i = 0; i < this.tracerLife.length; i += 1) {
+      if (this.tracerLife[i] <= 0) continue;
+      this.tracerLife[i] -= dt;
+      if (this.tracerLife[i] <= 0) {
+        this.tracerMesh.setMatrixAt(i, ZERO);
+      } else {
+        // additive blending: fading the colour to black fades the tracer
+        tmpCol.copy(this.tracerColor[i]).multiplyScalar(this.tracerLife[i] / 0.07);
+        this.tracerMesh.setColorAt(i, tmpCol);
+      }
+      this.dirty.tracer = true;
     }
-    for (const f of this.flashes) {
-      if (!f.mesh.visible) continue;
-      f.life -= dt;
-      if (f.life <= 0) f.mesh.visible = false;
+    for (let i = 0; i < this.flashLife.length; i += 1) {
+      if (this.flashLife[i] <= 0) continue;
+      this.flashLife[i] -= dt;
+      if (this.flashLife[i] <= 0) {
+        this.flashMesh.setMatrixAt(i, ZERO);
+        this.dirty.flash = true;
+      }
     }
+    if (this.dirty.tracer) {
+      this.tracerMesh.instanceMatrix.needsUpdate = true;
+      if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.dirty.flash) this.flashMesh.instanceMatrix.needsUpdate = true;
+    if (this.dirty.decal) {
+      this.decalMesh.instanceMatrix.needsUpdate = true;
+      if (this.decalMesh.instanceColor) this.decalMesh.instanceColor.needsUpdate = true;
+    }
+    this.dirty = { tracer: false, flash: false, decal: false };
     if (this.lightLife > 0) {
       this.lightLife -= dt;
       if (this.lightLife <= 0) this.light.intensity = 0;

@@ -163,3 +163,19 @@ button.ghost:hover { border-color: var(--khaki); }
   .menu-grid { grid-template-columns: 1fr; }
   #hud-objective { top: 60px; }
 }
+
+/* ---------------- graphics settings / fps ---------------- */
+.settings { margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: center; }
+#menu .settings { justify-content: flex-start; }
+.seg { display: inline-flex; border: 1px solid var(--line); }
+.seg button { background: transparent; border: none; border-right: 1px solid var(--line); padding: 7px 14px; font-size: 13px; color: var(--ink-dim); }
+.seg button:last-child { border-right: none; }
+.seg button.active { background: #3f4626; color: var(--ink); }
+button.small { padding: 7px 12px; font-size: 13px; }
+button.ghost.on { border-color: var(--khaki); color: var(--khaki); }
+#fps {
+  position: fixed; right: 16px; top: 62px; z-index: 6; pointer-events: none; font-size: 12px;
+  background: rgba(0, 0, 0, 0.55); padding: 3px 8px; color: var(--green);
+}
+#fps.warn { color: var(--amber); }
+#fps.bad { color: #ff7a6a; }
